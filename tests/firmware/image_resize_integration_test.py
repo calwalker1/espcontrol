@@ -50,7 +50,8 @@ source += header
 source += r'''
 namespace esphome { namespace artwork_image {
 enum class ImageResizeMode { FIT, COVER };
-struct ArtworkImage {
+class ArtworkImage {
+ public:
  int fixed_width_=1, fixed_height_=1;
  ImageResizeMode resize_mode_ = ImageResizeMode::FIT;
  uint32_t fit_background_color_ = 0;
