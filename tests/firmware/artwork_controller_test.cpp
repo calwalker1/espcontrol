@@ -402,6 +402,21 @@ int main() {
   assert(runtime.loaded_url == "track-a");
   assert(runtime.needs_download());
 
+  assert(!runtime.supersede_download());
+  runtime.begin_download("track-b");
+  assert(!runtime.supersede_download());
+  runtime.select_source("track-c");
+  assert(runtime.supersede_download());
+  assert(!runtime.download_active());
+  assert(!runtime.apply_download("track-b"));
+  // The limit lasts until a transfer runs to completion, successful or not.
+  runtime.superseded_count = espcontrol::cover_art::MAX_SUPERSEDED_DOWNLOADS;
+  runtime.begin_download("track-c");
+  runtime.select_source("track-d");
+  assert(!runtime.supersede_download());
+  runtime.record_failure();
+  assert(runtime.superseded_count == 0);
+
   runtime.sources.update(false, "remote-track-b");
   runtime.sources.update(true, "local-track-b");
   runtime.clear_image();

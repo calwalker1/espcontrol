@@ -34,7 +34,8 @@ def generate(root):
                 "cover_art_request_artwork", "cover_art_use_cached_artwork",
                 "cover_art_prepare_download", "cover_art_deferred_download", "cover_art_hide_effect",
                 "cover_art_release_stopped_artwork", "cover_art_return_home_after_playback",
-                "cover_art_playback_stopped", "cover_art_delayed_playback_stopped"}
+                "cover_art_playback_stopped", "cover_art_delayed_playback_stopped",
+                "cover_art_download_failed"}
     declarations = set(scripts)
     setups = []
     serial = 0

@@ -26,6 +26,9 @@ constexpr int MAX_DOWNLOAD_RETRIES = 5;
 constexpr uint32_t DEFERRED_DOWNLOAD_MS = 100;
 constexpr uint32_t CACHED_ARTWORK_DEBOUNCE_MS = 300;
 constexpr uint32_t ARTWORK_TRIGGER_DEBOUNCE_MS = 75;
+// Cancelling every stale transfer could leave the display waiting forever when
+// the source keeps changing, so one is eventually allowed to finish.
+constexpr int MAX_SUPERSEDED_DOWNLOADS = 2;
 constexpr uint32_t ARTWORK_ATTRIBUTE_RETRY_MS = 1500;
 constexpr uint32_t SUBSCRIPTION_RECONCILE_MS = 5000;
 constexpr size_t MAX_ARTWORK_URL_LENGTH = 4096;
@@ -226,8 +229,9 @@ struct RuntimeState {
   espcontrol::artwork::SourceCandidates sources;
   espcontrol::artwork::RefreshBatch artwork_refresh;
   std::string source_url, effective_download_url, active_download_source_url;
-  std::string loaded_url, last_good_url, retry_url, fallback_url;
+  std::string loaded_url, last_good_url, retry_url, fallback_url, failed_primary_url;
   int retry_count{0};
+  int superseded_count{0};
   bool image_available{false};
   bool refresh_needed{false};
 
@@ -242,6 +246,15 @@ struct RuntimeState {
   void begin_download(const std::string &effective_url) {
     active_download_source_url = source_url; effective_download_url = effective_url;
   }
+  // True when the caller must cancel the in-flight transfer and start the newly
+  // selected source. A primary that already failed must not displace its fallback.
+  bool supersede_download() {
+    if (!download_active() || source_url.empty() || source_url == active_download_source_url ||
+        source_url == failed_primary_url || superseded_count >= MAX_SUPERSEDED_DOWNLOADS) return false;
+    ++superseded_count;
+    effective_download_url.clear(); active_download_source_url.clear();
+    return true;
+  }
   bool apply_download(const std::string &completed_effective_url) {
     if (completed_effective_url != effective_download_url) return false;
     const std::string completed_source = active_download_source_url;
@@ -249,11 +262,12 @@ struct RuntimeState {
     if (completed_source.empty()) return false;
     loaded_url = completed_source; last_good_url = completed_source;
     image_available = true; retry_count = 0; retry_url = completed_source;
+    superseded_count = 0; failed_primary_url.clear();
     refresh_needed = completed_source != source_url; return true;
   }
   bool can_retry() const { return retry_count < MAX_DOWNLOAD_RETRIES; }
   void record_failure() {
-    effective_download_url.clear(); active_download_source_url.clear();
+    effective_download_url.clear(); active_download_source_url.clear(); superseded_count = 0;
     if (retry_url != source_url) { retry_url = source_url; retry_count = 0; }
   }
   bool begin_retry() { if (!can_retry()) return false; ++retry_count; return true; }
@@ -262,7 +276,8 @@ struct RuntimeState {
     artwork_refresh.reset();
     source_url.clear(); effective_download_url.clear(); active_download_source_url.clear(); loaded_url.clear();
     last_good_url.clear();
-    retry_url.clear(); fallback_url.clear(); retry_count = 0; image_available = false; refresh_needed = false;
+    retry_url.clear(); fallback_url.clear(); failed_primary_url.clear(); retry_count = 0; superseded_count = 0;
+    image_available = false; refresh_needed = false;
   }
 };
 

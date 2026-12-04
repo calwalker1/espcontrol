@@ -136,7 +136,7 @@ struct BoolSetting { bool state = true; } cover_art_screensaver_enabled,
     cover_art_hide_external_input_enabled;
 struct TextSetting { std::string state = "media_player.issue1854"; } cover_art_media_player_entity;
 espcontrol::cover_art::RuntimeState cover_art_runtime;
-uint32_t cover_art_transition_generation = 0;
+uint32_t cover_art_transition_generation = 0, cover_art_download_generation = 0;
 int cover_art_subscription_generation = 1, cover_art_request_id = 0,
     cover_art_artwork_pending_count = 0;
 bool cover_art_attribute_conditions_match = true, cover_art_external_input_active = false,
@@ -145,8 +145,9 @@ std::string cover_art_active_media_player_entity = "media_player.issue1854",
     cover_art_pending_remote_url, cover_art_pending_local_url;
 bool image_source_detached = false;
 struct Image {
-  int releases = 0;
-  void cancel_update() {}
+  int releases = 0, cancels = 0;
+  void cancel_update() { ++cancels; }
+  bool last_error_was_ha_media_proxy_not_found() const { return false; }
   void release() { assert(image_source_detached); ++releases; }
 } image;
 Image *cover_art_downloaded_image = &image;
@@ -182,6 +183,7 @@ void lv_obj_clear_flag(CoverArtImageWidget *, int) {}
 #define id(x) x
 #define ESP_LOGD(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 // GENERATED_SCRIPT_DECLARATIONS
 
 void reset() {
@@ -202,7 +204,7 @@ void reset() {
   cover_art_playback_control.reset();
   cover_art_media_playing = true;
   cover_art_last_playback_state = "playing";
-  image.releases = 0;
+  image.releases = image.cancels = 0;
   image_source_detached = false;
   coordinator.invalidate_retained_state();
   cover_art_runtime = {};
@@ -313,6 +315,63 @@ int main(int argc, char **argv) {
   drain();
   assert(cover_art_download.calls == 1);
   std::puts("Cover Art activation: scheduling, ownership, caching and cancellation passed");
+
+  // A changed picture replaces the in-flight transfer instead of waiting for it.
+  const std::string old_art = "https://example.test/old.jpg";
+  auto start_download = [](const std::string &url) {
+    cover_art_runtime.select_source(url);
+    cover_art_runtime.begin_download(url);
+  };
+  auto picture_changed = [](const std::string &url) {
+    cover_art_runtime.sources.update(false, url);
+    cover_art_use_cached_artwork.execute();
+  };
+  reset();
+  start_download(old_art);
+  picture_changed("https://example.test/new.jpg");
+  assert(image.cancels == 1 && !cover_art_runtime.download_active());
+  drain();
+  assert(cover_art_download.calls == 1);
+  assert(cover_art_runtime.loaded_url == "https://example.test/new.jpg");
+
+  // Repeats for the URL already in flight, including metadata refreshes, keep it.
+  reset();
+  start_download(old_art);
+  cover_art_runtime.refresh_needed = true;
+  for (int i = 0; i < 20; ++i) picture_changed(old_art);
+  drain();
+  assert(image.cancels == 0 && cover_art_runtime.download_active() && cover_art_download.calls == 0);
+
+  // A continuously changing source cannot starve the display.
+  reset();
+  start_download(old_art);
+  for (int i = 0; i < 20; ++i) {
+    picture_changed("https://example.test/" + std::to_string(i) + ".jpg");
+    drain();
+    if (!cover_art_runtime.download_active()) start_download(cover_art_runtime.source_url);
+  }
+  assert(image.cancels == espcontrol::cover_art::MAX_SUPERSEDED_DOWNLOADS);
+  const std::string finishing = cover_art_runtime.active_download_source_url;
+  assert(cover_art_runtime.apply_download(finishing));
+  assert(cover_art_runtime.image_available && cover_art_runtime.needs_download());
+  // A completed image restores prompt cancellation for the next change.
+  start_download(cover_art_runtime.source_url);
+  picture_changed("https://example.test/after.jpg");
+  assert(image.cancels == espcontrol::cover_art::MAX_SUPERSEDED_DOWNLOADS + 1);
+
+  // Repeated notifications must not cancel a fallback to retry the failed primary.
+  reset();
+  const std::string primary = "https://example.test/broken.jpg";
+  cover_art_runtime.sources.update(false, primary);
+  start_download(primary);
+  cover_art_runtime.fallback_url = "https://example.test/fallback.jpg";
+  cover_art_download_generation = cover_art_transition_generation;
+  cover_art_download_failed.execute();
+  assert(cover_art_runtime.source_url == "https://example.test/fallback.jpg");
+  cover_art_runtime.begin_download(cover_art_runtime.source_url);
+  cover_art_deferred_download.stop();
+  picture_changed(primary);
+  assert(image.cancels == 0 && cover_art_runtime.download_active());
 
   // Playback-stop teardown also works after an earlier Wake hid the view.
   assert(coordinator.subscribe("media_player.issue1854", "entity_picture_local",

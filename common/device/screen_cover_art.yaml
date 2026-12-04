@@ -1143,6 +1143,7 @@ script:
                 then:
                   - lambda: |-
                       ESP_LOGW("cover_art", "Artwork download failed; trying Home Assistant proxy fallback");
+                      id(cover_art_runtime).failed_primary_url = id(cover_art_runtime).source_url;
                       id(cover_art_runtime).source_url = id(cover_art_runtime).fallback_url;
                       id(cover_art_runtime).fallback_url.clear();
                       id(cover_art_runtime).retry_url = id(cover_art_runtime).source_url;
@@ -1608,8 +1609,16 @@ script:
 
           if (id(cover_art_runtime).download_active()) {
             if (chosen != id(cover_art_runtime).source_url) {
-              ESP_LOGI("cover_art", "Cached artwork changed during active download; queueing follow-up refresh");
               id(cover_art_runtime).select_source(chosen);
+              if (id(espcontrol_app).display().target_mode_is(espcontrol::DisplayMode::COVER_ART) &&
+                  id(cover_art_runtime).supersede_download()) {
+                ESP_LOGI("cover_art", "Cached artwork changed during active download; cancelling stale request");
+                id(cover_art_downloaded_image)->cancel_update();
+                id(cover_art_deferred_download).execute();
+                id(cover_art_show_track_overlay).execute();
+              } else {
+                ESP_LOGI("cover_art", "Cached artwork changed during active download; queueing follow-up refresh");
+              }
             } else {
               ESP_LOGD("cover_art", "Cached artwork update received during active download; keeping current request");
             }
